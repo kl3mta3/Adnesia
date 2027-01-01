@@ -22,7 +22,7 @@ const FEATURES = [
 function buildFeatures(){
   const box=$("features"); box.innerHTML="";
   for(const [key,ic,lbl,hint] of FEATURES){
-    const row=document.createElement("div"); row.className="feat";
+    const row=document.createElement("div"); row.className="feat"; row.id="feat-"+key;
     row.innerHTML =
       `<div class="ic">${ic}</div>`+
       `<div class="t"><div class="lbl">${lbl}</div><div class="hint" id="hint-${key}">${hint}</div></div>`+
@@ -43,12 +43,17 @@ function renderStatus(st){
   const hero=$("hero"); hero.className="hero "+(on?"on":"off");
   $("heroIcon").textContent = on?"✓":"✕";
   $("heroState").textContent = on?"Protected":"Disabled";
+  const android = st.platform==="android";
   $("heroDesc").textContent = !st.ca_trusted
-    ? "Not active: Windows doesn't trust Adnesia's certificate, so the system proxy is left off to keep your internet working. Restart Adnesia and click Yes when Windows asks to install the certificate."
+    ? (android
+      ? "Ad and tracker domains are blocked in every app, but browsers are not filtered yet: install Adnesia's certificate from the app's menu so HTTPS pages can be cleaned."
+      : "Not active: Windows doesn't trust Adnesia's certificate, so the system proxy is left off to keep your internet working. Restart Adnesia and click Yes when Windows asks to install the certificate.")
     : on
-    ? `Filtering is active across your system. ${fmt(st.network_rules)} block rules, ${fmt(st.cosmetic_rules)} cosmetic rules loaded.`
+    ? (android
+      ? `Filtering is active: ad domains blocked in every app, pages cleaned in browsers. ${fmt(st.network_rules)} block rules, ${fmt(st.cosmetic_rules)} cosmetic rules loaded.`
+      : `Filtering is active across your system. ${fmt(st.network_rules)} block rules, ${fmt(st.cosmetic_rules)} cosmetic rules loaded.`)
     : "Protection is off — ads and trackers are not blocked, and your traffic goes direct.";
-  if (!st.ca_trusted) { $("heroState").textContent = "Certificate not trusted"; hero.className = "hero off"; $("heroIcon").textContent = "!"; }
+  if (!st.ca_trusted && !android) { $("heroState").textContent = "Certificate not trusted"; hero.className = "hero off"; $("heroIcon").textContent = "!"; }
   const m=$("master");
   m.textContent = on?"Turn off":"Turn on";
   m.className = "bigbtn "+(on?"turnoff":"turnon");

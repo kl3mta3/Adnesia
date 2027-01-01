@@ -45,6 +45,7 @@ type Options struct {
 	ProxyAddr     string
 	Build         string                          // build stamp, so the dashboard shows which copy is running
 	Version       string                          // release version shown beside the build stamp
+	Platform      string                          // "android" adapts the dashboard's wording; empty means Windows
 	Updater       Updater                         // optional: GitHub release check
 	ApplyUpdate   func(ctx context.Context) error // optional: install the latest release and restart
 	Log           *slog.Logger
@@ -135,6 +136,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"features":           s.opts.Controller.Features(),
 		"transparent_status": s.opts.Controller.TransparentStatus(),
 		"ca_trusted":         s.opts.Controller.CATrusted(),
+		"platform":           s.opts.Platform,
 		"build":              s.opts.Build,
 		"version":            s.opts.Version,
 		"proxy_addr":         s.opts.ProxyAddr,

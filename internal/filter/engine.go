@@ -226,3 +226,16 @@ func (e *Engine) Blocked(req *Request) bool {
 	b, _ := e.Match(req)
 	return b
 }
+
+// HostBlocked reports whether every request to host would be blocked, which
+// is what a DNS answer or a refused tunnel has to decide without seeing a URL.
+// It evaluates the bare origin "https://host/" as an untyped, first-party
+// request, so only host-level rules apply: a rule that needs a path, a
+// resource type or a third-party context never blocks a whole host here.
+func (e *Engine) HostBlocked(host string) (bool, Category) {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" {
+		return false, CatOther
+	}
+	return e.Match(NewRequest("https://"+host+"/", host, "", ""))
+}

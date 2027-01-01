@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -36,11 +37,20 @@ type Bypasser interface {
 
 // Options configures a Proxy.
 type Options struct {
-	Addr          string
-	CACert        tls.Certificate
-	Bypass        Bypasser
-	Engine        *filter.Engine
-	BotBlock      *botblock.Guard // optional: bot-protection interstitial (shared with Kernel Mode)
+	Addr     string
+	CACert   tls.Certificate
+	Bypass   Bypasser
+	Engine   *filter.Engine
+	BotBlock *botblock.Guard // optional: bot-protection interstitial (shared with Kernel Mode)
+	// ExtraAddrs are further listen addresses served by the same proxy; the
+	// Android app gives its YouTube player a port of its own here.
+	ExtraAddrs []string
+	// Intercept decides, per CONNECT, whether to intercept (true) or tunnel
+	// (false) a host that is not on the passthrough list. nil intercepts
+	// everything, as on Windows. The Android app answers from the client's
+	// package: browsers trust the user CA, other apps do not. A tunneled
+	// CONNECT to a host the lists block outright is refused instead.
+	Intercept     func(req *http.Request, host string) bool
 	Cosmetic      *cosmetic.Engine
 	Stats         *stats.Stats
 	InjectGeneric bool // include generic (site-agnostic) cosmetic selectors
@@ -60,6 +70,9 @@ type Proxy struct {
 	enabled       atomic.Bool
 	ghost         atomic.Bool
 	guard         *botblock.Guard
+	extra         []string
+	extraSrv      []*http.Server
+	intercept     func(req *http.Request, host string) bool
 	log           *slog.Logger
 }
 
@@ -107,14 +120,16 @@ func New(opts Options) (*Proxy, error) {
 	gp.Tr.DialContext = dialer.DialContext
 
 	p := &Proxy{
-		addr:     addr,
-		server:   gp,
-		bypass:   bypassMatcher,
-		engine:   engine,
-		cosmetic: opts.Cosmetic,
-		guard:    opts.BotBlock,
-		stats:    st,
-		log:      log,
+		addr:      addr,
+		server:    gp,
+		bypass:    bypassMatcher,
+		engine:    engine,
+		cosmetic:  opts.Cosmetic,
+		guard:     opts.BotBlock,
+		extra:     opts.ExtraAddrs,
+		intercept: opts.Intercept,
+		stats:     st,
+		log:       log,
 	}
 	p.enabled.Store(true)
 	p.injectGeneric.Store(opts.InjectGeneric)
@@ -123,6 +138,23 @@ func New(opts Options) (*Proxy, error) {
 	gp.OnRequest().HandleConnectFunc(func(host string, ctx *goproxy.ProxyCtx) (*goproxy.ConnectAction, string) {
 		if p.bypass.Match(host) {
 			log.Debug("tunnel (bypass)", "host", host)
+			return goproxy.OkConnect, host
+		}
+		if p.intercept != nil && ctx.Req != nil && !p.intercept(ctx.Req, host) {
+			if p.enabled.Load() && p.engine != nil {
+				hostOnly, _, err := net.SplitHostPort(host)
+				if err != nil {
+					hostOnly = host
+				}
+				if blocked, cat := p.engine.HostBlocked(hostOnly); blocked {
+					if p.stats != nil {
+						p.stats.RecordBlocked(cat, hostOnly, "connect://"+host)
+					}
+					log.Debug("connect refused", "host", host, "cat", cat)
+					return goproxy.RejectConnect, host
+				}
+			}
+			log.Debug("tunnel (policy)", "host", host)
 			return goproxy.OkConnect, host
 		}
 		return goproxy.MitmConnect, host
@@ -414,12 +446,25 @@ func (p *Proxy) Handler() http.Handler { return p.server }
 // goroutine. Stop triggers a clean shutdown.
 func (p *Proxy) Start() error {
 	p.http = &http.Server{Addr: p.addr, Handler: p.server}
+	for _, addr := range p.extra {
+		srv := &http.Server{Addr: addr, Handler: p.server}
+		p.extraSrv = append(p.extraSrv, srv)
+		go func() {
+			p.log.Info("proxy listening", "addr", addr)
+			if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				p.log.Error("extra proxy listener stopped", "addr", addr, "err", err)
+			}
+		}()
+	}
 	p.log.Info("proxy listening", "addr", p.addr)
 	return p.http.ListenAndServe()
 }
 
 // Stop gracefully shuts the proxy down.
 func (p *Proxy) Stop(ctx context.Context) error {
+	for _, srv := range p.extraSrv {
+		_ = srv.Shutdown(ctx)
+	}
 	if p.http == nil {
 		return nil
 	}

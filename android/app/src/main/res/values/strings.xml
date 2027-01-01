@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Adnesia</string>
+    <string name="player_name">Adnesia Player</string>
+    <string name="protection">Protection</string>
+    <string name="install_certificate">Install certificate</string>
+    <string name="open_player">YouTube player</string>
+    <string name="status_starting">Starting the filtering core…</string>
+    <string name="status_ready">Core ready</string>
+    <string name="status_vpn_on">Protection on: ad domains blocked in every app</string>
+    <string name="status_vpn_off">Protection off</string>
+    <string name="cert_installed">Certificate installed: browsers are filtered</string>
+    <string name="cert_missing">Certificate not installed: browsers are not filtered yet</string>
+    <string name="cert_dialog_title">Install Adnesia\'s certificate</string>
+    <string name="cert_dialog_text">The certificate file adnesia-ca.crt has been saved to your Downloads folder.\n\nAndroid only lets you install it by hand:\n\n1. Open Settings › Security &amp; privacy › More security settings (on some phones: Encryption &amp; credentials).\n2. Tap Install a certificate › CA certificate.\n3. Tap Install anyway and pick adnesia-ca.crt from Downloads.\n\nAfterwards Chrome and other browsers will be filtered. Other apps ignore user certificates, so they are left alone. Android will show a notice that the network may be monitored; that notice is about this certificate.</string>
+    <string name="cert_open_settings">Open Settings</string>
+    <string name="cert_later">Later</string>
+    <string name="notification_channel">Adnesia protection</string>
+    <string name="notification_title">Adnesia is protecting this device</string>
+    <string name="notification_text">Ad and tracker domains are blocked. Tap to open the dashboard.</string>
+    <string name="notification_stop">Stop</string>
+    <string name="player_waiting">Waiting for the filtering core…</string>
+    <string name="player_no_url">No YouTube link was shared.</string>
+    <string name="vpn_denied">Android did not allow the VPN; protection stays off.</string>
+</resources>

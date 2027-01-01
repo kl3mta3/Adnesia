@@ -3,6 +3,24 @@
 The release workflow (`.github/workflows/release.yml`) copies the section whose
 heading matches the tag into the GitHub Release notes.
 
+## 1.1.0
+
+- First Android build (`android/`, `cmd/adnesia-android`, `build-android.ps1`).
+  The same Go core runs on the phone as a child process of a small Kotlin
+  app: a VpnService carries every app's DNS queries to it, so ad and tracker
+  domains are blocked device-wide (`internal/dnsfilter`); the VPN hands apps
+  the core as the network's HTTP proxy, and browsers, which trust the
+  user-installed certificate, get the full Windows treatment (request
+  filtering, cosmetic rules, YouTube web strip, bot-block page). Other apps
+  are tunneled untouched, except that a tunnel to a host the lists block
+  outright is refused. Shared or tapped YouTube links open in an Adnesia
+  Player that is routed through the core, which is as close as anyone gets to
+  an ad-free YouTube app without patching it.
+- Proxy: an optional per-CONNECT intercept policy and extra listen addresses
+  (used by the Android build; Windows behaviour is unchanged).
+- Dashboard: hides toggles the platform does not offer and words the
+  certificate status for Android.
+
 ## 1.0.2
 
 - Cosmetic CSS and the YouTube script are injected only into pages and frames

@@ -117,14 +117,22 @@ func path(dir string) string {
 	return filepath.Join(dir, "config.json")
 }
 
-// Load reads the config from disk, falling back to defaults (and writing
-// them out) when no config file exists yet.
+// Load reads the config from the default data directory (Dir), falling back
+// to defaults (and writing them out) when no config file exists yet.
 func Load() (*Config, error) {
 	dir, err := Dir()
 	if err != nil {
 		return nil, err
 	}
+	return LoadDir(dir)
+}
 
+// LoadDir is Load for an explicit data directory, which is created if needed.
+// The Android app uses it with its private files directory.
+func LoadDir(dir string) (*Config, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(path(dir))
 	if os.IsNotExist(err) {
 		c := Default()

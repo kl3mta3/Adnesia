@@ -329,6 +329,45 @@ because YouTube hangs on a failed `pagead/id`; and Adnesia never adds its CSP
 nonce to a directive that allows inline scripts via `'unsafe-inline'`, because
 a nonce would switch that off and block the page's own scripts.
 
+## Android
+
+The same core runs on Android, inside a small Kotlin app in `android/`. An app
+there can set no system proxy and install no packet driver, so the shape is
+different from Windows, and it has the same ceiling as AdGuard:
+
+- **Every app: ad and tracker domains blocked.** The app is a `VpnService`
+  that routes exactly one address into its tunnel, the virtual DNS server it
+  advertises. Every app's DNS queries arrive at the core (`internal/dnsfilter`),
+  blocked hosts are answered with `0.0.0.0`, the rest are forwarded to the
+  real resolvers. No other traffic enters the tunnel. Only host-level rules
+  apply there, so it blocks conservatively.
+- **Browsers: the full treatment.** The VPN also hands apps the core as the
+  network's HTTP proxy. Browsers honour it and trust a user-installed CA, so
+  Chrome, Firefox, Edge, Brave, Samsung Internet and the like get request
+  filtering, cosmetic rules, the YouTube web strip and the bot-block page,
+  exactly as on Windows. The core asks the app which package owns each
+  connection (`ConnectivityManager.getConnectionOwnerUid`) and intercepts only
+  browsers; every other app is tunneled untouched, except that a tunnel to a
+  host the lists block outright is refused. Android only lets the user install
+  the CA by hand: the app saves `adnesia-ca.crt` to Downloads and walks them
+  through Settings, then probes whether it took.
+- **YouTube: the Adnesia Player.** The native YouTube app does not trust user
+  certificates and streams ads from the same hosts as the video, so no ad
+  blocker can clean it (AdGuard cannot either). Share a video to Adnesia, or
+  tap a YouTube link and pick Adnesia, and it opens in a WebView routed through
+  the core, ad-free. The player trusts the device's own Adnesia CA directly, so
+  it works before the certificate is installed.
+
+The core is `cmd/adnesia-android`, a plain Go program built with CGO off (no
+NDK, no gomobile, no new dependencies) and shipped as `lib/<abi>/libadnesia.so`
+so the app may execute it. The app talks to it over a Unix socket (the tunnel
+file descriptor travels as `SCM_RIGHTS`) and shows the same dashboard in a
+WebView. `build-android.ps1` builds the core for arm64, arm and x86_64 and
+runs Gradle (`-Release` for a signed release APK, keystore from
+`ADNESIA_KEYSTORE_*`); Android Studio can open `android/` directly. Google
+Play does not allow ad blockers that filter other apps, so the APK ships from
+GitHub Releases like the Windows exe.
+
 ## Honest caveats
 
 - **Admin rights** are needed to install the CA / set the system proxy (and
@@ -349,10 +388,13 @@ a nonce would switch that off and block the page's own scripts.
 
 ```
 cmd/adnesia        entrypoint: lifecycle + wiring
+cmd/adnesia-android  the core as the Android app's child process: Unix-socket control, DNS tunnel, proxy policy
+android/           Kotlin app: VpnService, dashboard WebView, certificate install, YouTube player
 internal/config    settings (JSON in %AppData%\Adnesia)
 internal/ca        root CA gen, leaf signing, trust-store install
 internal/proxy     MITM proxy (goproxy) + bypass + request filtering + injection
 internal/botblock  bot-protection denial → Adnesia's page + "stop filtering this site" button (+ tests)
+internal/dnsfilter DNS answers for the Android VPN: blocked hosts → 0.0.0.0, rest forwarded (+ tests)
 internal/filter    network filter-list parsing + tokenized match engine (+ tests)
 internal/cosmetic  element-hiding (##/#@#) rules + per-host CSS (+ tests)
 internal/rewrite   body decompress + HTML/JSON transform + CSP nonce (+ tests)

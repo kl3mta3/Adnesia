@@ -186,3 +186,22 @@ func TestSeparatorMatch(t *testing.T) {
 		t.Error("'^' should not match a letter (adsense)")
 	}
 }
+
+func TestHostBlocked(t *testing.T) {
+	e := NewEngine()
+	e.AddListCat([]byte("||ads.example.com^\n||tracker.net^$third-party\n/banner/*\n||typed.example.com^$script\n"), CatAds)
+	cases := map[string]bool{
+		"ads.example.com":     true,
+		"sub.ads.example.com": true,
+		"example.com":         false,
+		"tracker.net":         false, // needs a third-party context a DNS query cannot prove
+		"typed.example.com":   false, // only scripts from it are blocked, not the host
+		"cdn.site.com":        false, // path rules never block a host
+		"":                    false,
+	}
+	for host, want := range cases {
+		if got, _ := e.HostBlocked(host); got != want {
+			t.Errorf("HostBlocked(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
