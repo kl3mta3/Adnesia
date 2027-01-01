@@ -112,7 +112,8 @@
   .upd .hint.err{color:var(--off)}
   .updbtn{font:inherit;font-size:12px;font-weight:600;border:1px solid var(--border);background:var(--panel2);color:var(--text);border-radius:9px;padding:8px 14px;cursor:pointer;text-decoration:none;white-space:nowrap}
   .updbtn:disabled{opacity:.5;cursor:default}
-  a.updbtn{background:var(--orange);border-color:var(--orange);color:#fff}
+  .updbtn.primary{background:var(--orange);border-color:var(--orange);color:#fff}
+  .updlink{color:var(--muted);font-size:12px;text-decoration:underline;white-space:nowrap}
   .foot{color:var(--muted);font-size:12px;margin-top:26px;text-align:center}
 </style>
 </head>
@@ -187,7 +188,8 @@
   <h3>Updates</h3>
   <div class="card upd">
     <div class="t"><div class="lbl">Adnesia <span id="upd-ver">—</span></div><div class="hint" id="upd-msg">Checking for updates once a day.</div></div>
-    <a id="upd-link" class="updbtn" href="#" target="_blank" rel="noopener" hidden>Get update</a>
+    <a id="upd-link" class="updlink" href="#" target="_blank" rel="noopener" hidden>Release notes</a>
+    <button id="upd-install" class="updbtn primary" hidden>Update</button>
     <button id="upd-check" class="updbtn">Check for updates</button>
   </div>
 

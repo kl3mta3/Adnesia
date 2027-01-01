@@ -71,3 +71,6 @@ func onReady(h Handlers) {
 		}
 	}()
 }
+
+// Quit ends Run as if the user chose Quit from the menu (OnStop runs).
+func Quit() { systray.Quit() }

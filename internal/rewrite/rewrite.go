@@ -59,6 +59,9 @@ func IntoHTML(resp *http.Response, in Injection) (bool, error) {
 	nonce := newNonce()
 	snippet := buildSnippet(in, nonce)
 	changed, err := rewriteBody(resp, func(body []byte) ([]byte, bool) {
+		if !looksLikeHTML(body) {
+			return nil, false
+		}
 		return spliceIntoHead(body, snippet), true
 	})
 	if changed {
@@ -90,15 +93,22 @@ func rewriteBody(resp *http.Response, transform func(body []byte) ([]byte, bool)
 		return false, nil
 	}
 	enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHTMLBytes+1))
-	resp.Body.Close()
+	orig := resp.Body
+	raw, err := io.ReadAll(io.LimitReader(orig, maxHTMLBytes+1))
 	if err != nil {
+		orig.Close()
 		return false, err
 	}
 	if len(raw) > maxHTMLBytes {
-		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		// Too large to hold: pass through what was read, then the rest of the
+		// stream, untouched. (Closing here would cut the page off at 8 MiB.)
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(raw), orig), orig}
 		return false, nil
 	}
+	orig.Close()
 
 	body, err := decode(raw, enc)
 	if err != nil {
@@ -169,6 +179,16 @@ func buildSnippet(in Injection, nonce string) []byte {
 		b.WriteString(`</script>`)
 	}
 	return []byte(b.String())
+}
+
+// looksLikeHTML reports whether body is markup rather than something served
+// under an HTML Content-Type by mistake: Google's upload endpoints answer JSON
+// as text/html, and a <style> in front of JSON breaks the caller (the Chrome
+// Web Store's uploadv4 stalled at 0 bytes until Adnesia was turned off).
+func looksLikeHTML(body []byte) bool {
+	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")) // UTF-8 BOM
+	body = bytes.TrimLeft(body, " \t\r\n\f")
+	return len(body) > 0 && body[0] == '<'
 }
 
 // spliceIntoHead inserts snippet just before </head>, or before <body>, or at
@@ -277,4 +297,10 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+// Transform rewrites any response body with transform, whatever its
+// Content-Type; otherwise it follows TransformJSON's rules.
+func Transform(resp *http.Response, transform func(body []byte) ([]byte, bool)) (bool, error) {
+	return rewriteBody(resp, transform)
 }

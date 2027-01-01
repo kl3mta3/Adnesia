@@ -1,0 +1,37 @@
+# Changelog
+
+The release workflow (`.github/workflows/release.yml`) copies the section whose
+heading matches the tag into the GitHub Release notes.
+
+## 1.0.2
+
+- Cosmetic CSS and the YouTube script are injected only into pages and frames
+  (requests whose `Sec-Fetch-Dest` is `document`, `iframe` or `frame`), never
+  into fetch/XHR replies, and only when the body starts with markup. Google's
+  upload endpoints answer JSON under a `text/html` Content-Type; a `<style>`
+  in front of that JSON broke Chrome Web Store uploads until Adnesia was
+  turned off.
+- Responses larger than the 8 MiB rewrite cap pass through whole instead of
+  being cut off at the cap.
+- The exe's default version is 1.0.2; `build.ps1 -Version` and the release
+  workflow stamp the tag's version.
+
+## 1.0.1
+
+- Upstream connections use Go's own TLS stack again; the Chrome-fingerprint
+  transport (uTLS) and the patched HTTP/2 client are gone.
+- When a site's bot protection rejects the intercepted connection (Akamai
+  "Access Denied", a looping Cloudflare challenge), Adnesia shows its own page
+  quoting the site's message with a "Stop filtering <site> and reload" button;
+  a bar with the same button is added to a page whose own API calls keep being
+  challenged. Connections intercepted before the click are moved onto fresh,
+  tunneled ones.
+- New default passthrough hosts: `challenges.cloudflare.com`,
+  `passkeys.google.com`, `passwords.google.com`, `myaccount.google.com`, and
+  Splashtop's domains. Kernel Mode relays port-443 connections that carry no
+  TLS hostname untouched.
+
+## 1.0.0
+
+- First tagged release: self-update from GitHub Releases, Kernel Mode toggle,
+  paginated Recently Blocked list.

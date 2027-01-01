@@ -22,3 +22,15 @@ func runWatchdog(pid int) {
 	_, _ = windows.WaitForSingleObject(h, windows.INFINITE)
 	_ = sysproxy.Reset()
 }
+
+// waitForPID blocks until the given process has exited (or returns at once if
+// it is already gone). Used by "-after-pid" so a relaunched copy only starts
+// once the copy that installed the update has fully shut down.
+func waitForPID(pid int) {
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	_, _ = windows.WaitForSingleObject(h, windows.INFINITE)
+}

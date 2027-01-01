@@ -137,28 +137,64 @@ try{ const v=localStorage.getItem("adnesia.logsize"); if(v) $("logsize").value=v
   setInterval(refreshStatus, 10000);
 })();
 
-// Updates card: shows the running version and the latest GitHub release.
+// Updates card: shows the running version and the latest GitHub release, and
+// drives the self-update (download → verify → install → restart).
+let updBusy = false;
 function renderUpdate(u){
+  if(updBusy) return;
   $("upd-ver").textContent = u.current ? "v"+u.current : "";
-  const msg=$("upd-msg"), link=$("upd-link"), btn=$("upd-check");
+  const msg=$("upd-msg"), link=$("upd-link"), btn=$("upd-check"), inst=$("upd-install");
   msg.className="hint";
   btn.disabled = !!u.checking;
   btn.textContent = u.checking ? "Checking…" : "Check for updates";
   const when = u.last_checked && !u.last_checked.startsWith("0001") ? " · checked "+ago(u.last_checked) : "";
+  inst.hidden = true; link.hidden = true;
+  if(u.stage==="failed" && u.error){
+    msg.textContent = "Update failed: "+u.error; msg.classList.add("err");
+    if(u.installable){ inst.hidden=false; inst.textContent="Retry update to v"+u.latest; }
+    return;
+  }
   if(u.available){
     msg.textContent = "Update available: v"+u.latest+when; msg.classList.add("avail");
     link.href = u.url || "https://github.com/kl3mta3/Adnesia/releases"; link.hidden=false;
-  } else {
-    link.hidden=true;
-    if(u.error) { msg.textContent = (u.error==="no release published yet" ? "No release published yet" : "Check failed: "+u.error)+when; if(u.error!=="no release published yet") msg.classList.add("err"); }
-    else if(u.latest) msg.textContent = "You're up to date (latest v"+u.latest+")"+when;
-    else msg.textContent = "Checks GitHub once a day for a new release.";
-  }
+    if(u.installable){ inst.hidden=false; inst.textContent="Update to v"+u.latest; }
+    else { msg.textContent += " (no adnesia.exe attached to the release — download it from GitHub)"; }
+  } else if(u.error) {
+    msg.textContent = (u.error.startsWith("GitHub answered 404") ? "Can't see a release: the GitHub repo is private or has none yet" : "Check failed: "+u.error)+when;
+    if(!u.error.startsWith("GitHub answered 404")) msg.classList.add("err");
+  } else if(u.latest) msg.textContent = "You're up to date (latest v"+u.latest+")"+when;
+  else msg.textContent = "Checks GitHub once a day for a new release.";
 }
 async function refreshUpdate(){ try{ renderUpdate(await getJSON("/api/update")); }catch(e){} }
 $("upd-check").onclick = async ()=>{
   const btn=$("upd-check"); btn.disabled=true; btn.textContent="Checking…";
   try{ renderUpdate(await postJSON("/api/update/check")); }catch(e){ btn.disabled=false; btn.textContent="Check for updates"; }
+};
+$("upd-install").onclick = async ()=>{
+  const msg=$("upd-msg"), inst=$("upd-install"), btn=$("upd-check");
+  try{ await postJSON("/api/update/apply"); }catch(e){ msg.textContent="Could not start the update ("+e.message+")"; msg.className="hint err"; return; }
+  updBusy = true; inst.disabled=true; btn.disabled=true; msg.className="hint avail";
+  const stageText = {downloading:"Downloading", verifying:"Verifying download", installing:"Installing", restarting:"Restarting Adnesia"};
+  let gone = 0;
+  const startVer = $("upd-ver").textContent; // "v0.9.0"
+  const poll = setInterval(async ()=>{
+    let u=null;
+    try{ u = await getJSON("/api/update"); }catch(e){ gone++; }
+    if(u && u.current && "v"+u.current !== startVer){ clearInterval(poll); location.reload(); return; } // the new copy is up
+    if(u){
+      if(u.stage==="failed"){ clearInterval(poll); updBusy=false; inst.disabled=false; btn.disabled=false; renderUpdate(u); return; }
+      const st = stageText[u.stage] || "Working";
+      msg.textContent = u.stage==="downloading" ? st+" v"+u.latest+"… "+(u.progress||0)+"%" : st+"…";
+      if(u.stage==="restarting") gone = Math.max(gone, 1);
+      return;
+    }
+    // The old copy has exited; wait for the new one to come up, then reload.
+    msg.textContent = "Restarting Adnesia…";
+    if(gone>=2){
+      try{ const s = await getJSON("/api/status"); if(s && s.version){ clearInterval(poll); location.reload(); } }catch(e){}
+    }
+    if(gone>90){ clearInterval(poll); msg.textContent="Adnesia didn't come back within 90 s — start it from the Start menu."; msg.className="hint err"; updBusy=false; }
+  }, 1000);
 };
 refreshUpdate();
 setInterval(refreshUpdate, 60000);

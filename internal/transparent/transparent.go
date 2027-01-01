@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"time"
 
+	"adnesia/internal/botblock"
 	"adnesia/internal/ca"
 	"adnesia/internal/cosmetic"
 	"adnesia/internal/dialer"
@@ -41,7 +42,8 @@ type Options struct {
 	InjectGeneric bool
 	Stats         *stats.Stats
 	Enabled       func() bool
-	Bypass        Bypasser // hosts to tunnel through untouched (never intercepted)
+	Bypass        Bypasser        // hosts to tunnel through untouched (never intercepted)
+	BotBlock      *botblock.Guard // optional: bot-protection interstitial (shared with the proxy)
 	Log           *slog.Logger
 }
 
@@ -57,7 +59,9 @@ type Server struct {
 }
 
 // New builds the listener.
-func New(opts Options) *Server { return &Server{opts: opts} }
+func New(opts Options) *Server {
+	return &Server{opts: opts}
+}
 
 // Start begins accepting. Run it in a goroutine.
 func (s *Server) Start() error {
@@ -100,7 +104,7 @@ func (s *Server) handle(conn net.Conn) {
 		// hosts on the passthrough list (Discord, Steam, banks, ...) are
 		// tunneled through byte-for-byte, exactly as the proxy path does.
 		pc, sni := peekSNI(conn)
-		if sni != "" && s.opts.Bypass != nil && s.opts.Bypass.Match(sni) {
+		if s.passthrough(sni) {
 			s.tunnel(pc, net.JoinHostPort(ip, "443"))
 			return
 		}
@@ -130,10 +134,9 @@ func (s *Server) serveTLS(conn net.Conn, ip string) {
 // is the public host (SNI) used for filtering and the Host header; dialAddr is
 // the real server's ip:port; serverName drives upstream TLS verification.
 func (s *Server) serveHTTP(rw net.Conn, scheme, host, dialAddr, serverName string) {
-	tr := upstreamTransport(dialAddr, serverName, scheme == "https")
-	defer tr.CloseIdleConnections()
-
 	br := bufio.NewReader(rw)
+	tr := upstreamTransport(dialAddr, serverName)
+	defer tr.CloseIdleConnections()
 	for {
 		_ = rw.SetReadDeadline(time.Now().Add(90 * time.Second))
 		req, err := http.ReadRequest(br)
@@ -153,7 +156,7 @@ func (s *Server) serveHTTP(rw net.Conn, scheme, host, dialAddr, serverName strin
 
 // handleRequest processes one request; returns whether the connection may be
 // reused for another.
-func (s *Server) handleRequest(rw net.Conn, br *bufio.Reader, req *http.Request, scheme, host, dialAddr, serverName string, tr *http.Transport) bool {
+func (s *Server) handleRequest(rw net.Conn, br *bufio.Reader, req *http.Request, scheme, host, dialAddr, serverName string, tr http.RoundTripper) bool {
 	defer func() {
 		if req.Body != nil {
 			_ = req.Body.Close()
@@ -171,6 +174,25 @@ func (s *Server) handleRequest(rw net.Conn, br *bufio.Reader, req *http.Request,
 	if isUpgrade(req) {
 		s.splice(rw, br, req, scheme, dialAddr, serverName)
 		return false
+	}
+
+	// The bot-block interstitial's own button posts to a reserved path that
+	// never reaches the real server (package botblock).
+	if s.opts.BotBlock != nil {
+		if resp := s.opts.BotBlock.Handle(req); resp != nil {
+			defer resp.Body.Close()
+			_ = resp.Write(rw)
+			return false
+		}
+		// The host went on the passthrough list after this connection was
+		// intercepted: move the app onto a fresh connection, which is tunneled.
+		if scheme == "https" && s.opts.Bypass != nil && s.opts.Bypass.Match(host) {
+			req.URL.Scheme, req.URL.Host = scheme, host
+			resp := botblock.Reconnect(req)
+			defer resp.Body.Close()
+			_ = resp.Write(rw)
+			return false
+		}
 	}
 
 	if filtering && s.opts.Engine != nil {
@@ -196,11 +218,14 @@ func (s *Server) handleRequest(rw net.Conn, br *bufio.Reader, req *http.Request,
 	}
 	defer resp.Body.Close()
 
+	if s.opts.BotBlock != nil && s.opts.BotBlock.Inspect(req, resp) {
+		filtering = false // the response is now Adnesia's own page
+	}
 	if filtering {
-		s.applyResponseFilters(resp, host, req.URL.Path)
+		s.applyResponseFilters(resp, req, host, req.URL.Path)
 	}
 
-	resp.Close = shouldClose(req, resp)
+	resp.Close = resp.Close || shouldClose(req, resp)
 	if err := resp.Write(rw); err != nil {
 		return false
 	}
@@ -208,9 +233,16 @@ func (s *Server) handleRequest(rw net.Conn, br *bufio.Reader, req *http.Request,
 }
 
 // applyResponseFilters mirrors the HTTP proxy's response handling.
-func (s *Server) applyResponseFilters(resp *http.Response, host, path string) {
+func (s *Server) applyResponseFilters(resp *http.Response, req *http.Request, host, path string) {
 	if youtube.IsPlayerAPI(host, path) {
 		_, _ = rewrite.TransformJSON(resp, youtube.StripPlayerJSON)
+		return
+	}
+	// Injection belongs in pages and frames only, never in a fetch/XHR whose
+	// server labels JSON as text/html (see the proxy path).
+	switch req.Header.Get("Sec-Fetch-Dest") {
+	case "", "document", "iframe", "frame":
+	default:
 		return
 	}
 	var inj rewrite.Injection
@@ -220,36 +252,14 @@ func (s *Server) applyResponseFilters(resp *http.Response, host, path string) {
 	if youtube.IsHost(host) {
 		inj.JS = append(inj.JS, youtube.Script())
 	}
+	if s.opts.BotBlock != nil {
+		if js := s.opts.BotBlock.BannerJS(host); js != "" {
+			inj.JS = append(inj.JS, js)
+		}
+	}
 	if !inj.Empty() {
 		_, _ = rewrite.IntoHTML(resp, inj)
 	}
-}
-
-func upstreamTransport(dialAddr, serverName string, isTLS bool) *http.Transport {
-	tr := &http.Transport{
-		MaxIdleConns:        16,
-		IdleConnTimeout:     90 * time.Second,
-		TLSHandshakeTimeout: 15 * time.Second,
-	}
-	if isTLS {
-		tr.DialTLSContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			raw, err := dialer.DialContext(ctx, "tcp", dialAddr)
-			if err != nil {
-				return nil, err
-			}
-			c := tls.Client(raw, &tls.Config{ServerName: serverName}) // verifies upstream
-			if err := c.HandshakeContext(ctx); err != nil {
-				_ = raw.Close()
-				return nil, err
-			}
-			return c, nil
-		}
-	} else {
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "tcp", dialAddr)
-		}
-	}
-	return tr
 }
 
 func writeSimple(rw net.Conn, req *http.Request, status int) bool {
@@ -316,5 +326,34 @@ func typeHint(req *http.Request) string {
 		return "object"
 	default:
 		return ""
+	}
+}
+
+// passthrough reports whether a port-443 connection must be relayed untouched.
+// That is every passthrough-list host, and any connection that is not a TLS
+// ClientHello with a hostname: browsers always send one, so a bare TLS
+// handshake or a non-TLS protocol on 443 is a native app talking to its own
+// servers (Splashtop's streamer does both). There is nothing to filter there,
+// and intercepting it would only break the app.
+func (s *Server) passthrough(sni string) bool {
+	if sni == "" {
+		return true
+	}
+	return s.opts.Bypass != nil && s.opts.Bypass.Match(sni)
+}
+
+// upstreamTransport reaches the real server behind one redirected connection.
+// It dials the address the app was connecting to (never resolving the name
+// again), verifies the certificate for serverName, and never chains through
+// a system proxy, which could loop back into us.
+func upstreamTransport(dialAddr, serverName string) *http.Transport {
+	return &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, dialAddr)
+		},
+		TLSClientConfig:     &tls.Config{ServerName: serverName},
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
 	}
 }

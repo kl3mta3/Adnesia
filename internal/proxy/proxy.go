@@ -19,6 +19,7 @@ import (
 
 	"github.com/elazarl/goproxy"
 
+	"adnesia/internal/botblock"
 	"adnesia/internal/cosmetic"
 	"adnesia/internal/dialer"
 	"adnesia/internal/filter"
@@ -39,6 +40,7 @@ type Options struct {
 	CACert        tls.Certificate
 	Bypass        Bypasser
 	Engine        *filter.Engine
+	BotBlock      *botblock.Guard // optional: bot-protection interstitial (shared with Kernel Mode)
 	Cosmetic      *cosmetic.Engine
 	Stats         *stats.Stats
 	InjectGeneric bool // include generic (site-agnostic) cosmetic selectors
@@ -57,6 +59,7 @@ type Proxy struct {
 	stats         *stats.Stats
 	enabled       atomic.Bool
 	ghost         atomic.Bool
+	guard         *botblock.Guard
 	log           *slog.Logger
 }
 
@@ -104,11 +107,12 @@ func New(opts Options) (*Proxy, error) {
 	gp.Tr.DialContext = dialer.DialContext
 
 	p := &Proxy{
-		addr:          addr,
-		server:        gp,
+		addr:     addr,
+		server:   gp,
 		bypass:   bypassMatcher,
 		engine:   engine,
 		cosmetic: opts.Cosmetic,
+		guard:    opts.BotBlock,
 		stats:    st,
 		log:      log,
 	}
@@ -124,6 +128,22 @@ func New(opts Options) (*Proxy, error) {
 		return goproxy.MitmConnect, host
 	})
 
+	// Answer the bot-block interstitial's own button (package botblock);
+	// that path never reaches the real server.
+	gp.OnRequest().DoFunc(func(req *http.Request, ctx *goproxy.ProxyCtx) (*http.Request, *http.Response) {
+		if p.guard != nil {
+			if resp := p.guard.Handle(req); resp != nil {
+				return req, resp
+			}
+			// The host went on the passthrough list after this connection was
+			// intercepted: move the browser onto a fresh, tunneled one.
+			if req.URL.Scheme == "https" && p.bypass.Match(req.URL.Host) {
+				return req, botblock.Reconnect(req)
+			}
+		}
+		return req, nil
+	})
+
 	// Filter every (plain or intercepted) request against the block lists.
 	gp.OnRequest().DoFunc(p.filterRequest)
 
@@ -133,9 +153,18 @@ func New(opts Options) (*Proxy, error) {
 	return p, nil
 }
 
-// injectResponse strips YouTube player ads and injects cosmetic-hiding CSS.
+// injectResponse replaces bot-protection denials with Adnesia's interstitial,
+// strips YouTube player ads and injects cosmetic-hiding CSS.
 func (p *Proxy) injectResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
-	if resp == nil || !p.enabled.Load() || ctx.Req == nil {
+	if resp == nil || ctx.Req == nil {
+		return resp
+	}
+	// Even with filtering paused the site is still intercepted, so a denial
+	// of our connection is still ours to explain.
+	if p.guard != nil && p.guard.Inspect(ctx.Req, resp) {
+		return resp
+	}
+	if !p.enabled.Load() {
 		return resp
 	}
 	host := ctx.Req.URL.Hostname()
@@ -151,6 +180,12 @@ func (p *Proxy) injectResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *http
 		return resp
 	}
 
+	// Only a page (top-level or framed) can use injected CSS or script. A
+	// fetch or XHR whose server labels JSON as text/html must come back as
+	// sent; Chrome says which is which in Sec-Fetch-Dest.
+	if !isPageRequest(ctx.Req.Header.Get("Sec-Fetch-Dest")) {
+		return resp
+	}
 	// HTML: cosmetic CSS (gated by Ad Blocking / Annoyances) plus the YouTube
 	// strip script on YT pages (gated by Ad Blocking).
 	cosmeticsOn := p.engine == nil || p.engine.CategoryEnabled(filter.CatAds) || p.engine.CategoryEnabled(filter.CatAnnoyances)
@@ -162,6 +197,11 @@ func (p *Proxy) injectResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *http
 	}
 	if adsOn && youtube.IsHost(host) {
 		inj.JS = append(inj.JS, youtube.Script())
+	}
+	if p.guard != nil {
+		if js := p.guard.BannerJS(host); js != "" {
+			inj.JS = append(inj.JS, js)
+		}
 	}
 	if inj.Empty() {
 		return resp
@@ -327,6 +367,17 @@ func applyGhost(req *http.Request) {
 	if changed {
 		req.URL.RawQuery = q.Encode()
 	}
+}
+
+// isPageRequest reports whether a Sec-Fetch-Dest value names a document or
+// frame, the only responses HTML injection belongs in. Requests that do not
+// send the header (non-browser clients) are treated as pages, as before.
+func isPageRequest(dest string) bool {
+	switch dest {
+	case "", "document", "iframe", "frame":
+		return true
+	}
+	return false
 }
 
 // secFetchDestToType maps a Sec-Fetch-Dest header value to an ABP resource

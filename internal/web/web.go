@@ -43,9 +43,10 @@ type Options struct {
 	NetworkRules  int
 	CosmeticRules int
 	ProxyAddr     string
-	Build         string  // build stamp, so the dashboard shows which copy is running
-	Version       string  // release version shown beside the build stamp
-	Updater       Updater // optional: GitHub release check
+	Build         string                          // build stamp, so the dashboard shows which copy is running
+	Version       string                          // release version shown beside the build stamp
+	Updater       Updater                         // optional: GitHub release check
+	ApplyUpdate   func(ctx context.Context) error // optional: install the latest release and restart
 	Log           *slog.Logger
 }
 
@@ -73,6 +74,7 @@ func New(opts Options) *Server {
 	mux.HandleFunc("/api/stats/clear", s.handleStatsClear)
 	mux.HandleFunc("/api/update", s.handleUpdate)
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/update/apply", s.handleUpdateApply)
 	mux.HandleFunc("/api/toggle", s.handleToggle)
 	mux.HandleFunc("/api/feature", s.handleFeature)
 	mux.HandleFunc("/api/bypass", s.handleBypass)
@@ -259,4 +261,31 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	writeJSON(w, s.opts.Updater.Check(ctx))
+}
+
+// handleUpdateApply starts installing the latest release in the background;
+// the dashboard follows progress through /api/update until the app restarts.
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.opts.ApplyUpdate == nil || s.opts.Updater == nil {
+		http.Error(w, "self-update not available in this build", http.StatusNotImplemented)
+		return
+	}
+	st := s.opts.Updater.Status()
+	if !st.Installable {
+		http.Error(w, "no installable update: check first, and the release must have adnesia.exe attached", http.StatusConflict)
+		return
+	}
+	s.opts.Log.Info("update requested from dashboard", "version", st.Latest)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		if err := s.opts.ApplyUpdate(ctx); err != nil {
+			s.opts.Log.Warn("update failed", "err", err)
+		}
+	}()
+	writeJSON(w, map[string]any{"started": true, "version": st.Latest})
 }

@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"adnesia/internal/autostart"
+	"adnesia/internal/botblock"
 	"adnesia/internal/bypass"
 	"adnesia/internal/ca"
 	"adnesia/internal/config"
@@ -35,8 +37,8 @@ import (
 	"adnesia/internal/stats"
 	"adnesia/internal/sysproxy"
 	"adnesia/internal/transparent"
-	"adnesia/internal/update"
 	"adnesia/internal/tray"
+	"adnesia/internal/update"
 	"adnesia/internal/web"
 )
 
@@ -46,7 +48,7 @@ var build = "dev"
 
 // version is the release Adnesia reports to the dashboard and compares with
 // the newest GitHub release (see internal/update). Bump it with each release.
-var version = "0.9.0"
+var version = "1.0.2"
 
 // Where releases are published; the update checker reads releases/latest.
 const (
@@ -70,6 +72,7 @@ type flags struct {
 	autostartOff bool
 	autostatus   bool
 	watchdogPID  int
+	afterPID     int
 }
 
 func main() {
@@ -89,6 +92,7 @@ func main() {
 	flag.BoolVar(&f.autostartOff, "uninstall-autostart", false, "remove the login auto-start entry, then exit")
 	flag.BoolVar(&f.autostatus, "autostart-status", false, "report whether login auto-start is enabled, then exit")
 	flag.IntVar(&f.watchdogPID, "watchdog", 0, "internal: watch this PID and reset the system proxy when it exits")
+	flag.IntVar(&f.afterPID, "after-pid", 0, "internal: wait for this PID to exit before starting (used when relaunching after an update)")
 	flag.Parse()
 
 	level := slog.LevelInfo
@@ -102,6 +106,12 @@ func main() {
 	if f.watchdogPID > 0 {
 		runWatchdog(f.watchdogPID)
 		return
+	}
+
+	// Relaunched by the self-updater: let the old copy finish shutting down
+	// (release ports, restore the proxy) before this one starts.
+	if f.afterPID > 0 {
+		waitForPID(f.afterPID)
 	}
 
 	if err := run(log, f); err != nil {
@@ -167,18 +177,25 @@ func run(log *slog.Logger, f flags) error {
 
 	log.Info("config loaded", "dir", cfg.DataDir(), "proxy", cfg.ProxyAddr, "dashboard", cfg.DashboardAddr)
 	a := &app{log: log, f: f, cfg: cfg, bypass: bp, authority: authority}
+	if exe, err := os.Executable(); err == nil {
+		update.CleanupOld(exe) // leftover from a previous self-update, if any
+	}
 
 	// Restore the proxy if the console is closed or the machine logs off.
 	installConsoleCtrlHandler(a.stop)
 
 	if f.noTray {
+		quitCh := make(chan struct{})
+		var quitOnce sync.Once
+		a.quit = func() { quitOnce.Do(func() { close(quitCh) }) }
 		if err := a.start(); err != nil {
 			return err
 		}
-		waitForSignal(log)
+		waitForSignal(log, quitCh)
 		a.stop()
 		return nil
 	}
+	a.quit = tray.Quit
 
 	// Tray owns the main thread; the core starts in onReady and stops in onExit.
 	tray.Run(tray.Handlers{
@@ -198,21 +215,23 @@ type app struct {
 	f         flags
 	cfg       *config.Config
 	bypass    *bypass.Manager
+	guard     *botblock.Guard // bot-protection interstitial, shared by proxy and Kernel Mode
 	authority *ca.CA
 
-	proxy    *proxy.Proxy
-	web      *web.Server
+	proxy     *proxy.Proxy
+	web       *web.Server
 	sp        *sysproxy.Controller
 	watchdog  *os.Process
 	caTrusted bool
-	stats    *stats.Stats
-	updater  *update.Checker
-	engine *filter.Engine
-	cos    *cosmetic.Engine
+	stats     *stats.Stats
+	updater   *update.Checker
+	quit      func() // ends the process cleanly (tray quit / headless stop)
+	engine    *filter.Engine
+	cos       *cosmetic.Engine
 
-	mu            sync.Mutex // guards transparent start/stop
-	redir         *redirect.Engine
-	trans         *transparent.Server
+	mu             sync.Mutex // guards transparent start/stop
+	redir          *redirect.Engine
+	trans          *transparent.Server
 	transparentErr string
 }
 
@@ -243,10 +262,12 @@ func (a *app) start() error {
 	}
 
 	a.stats = stats.New(500)
+	a.guard = botblock.New(botblock.Options{Bypass: a.bypass, Log: a.log})
 	a.proxy, err = proxy.New(proxy.Options{
 		Addr:          a.cfg.ProxyAddr,
 		CACert:        a.authority.TLS,
 		Bypass:        a.bypass,
+		BotBlock:      a.guard,
 		Engine:        a.engine,
 		Cosmetic:      a.cos,
 		Stats:         a.stats,
@@ -265,7 +286,8 @@ func (a *app) start() error {
 	}()
 
 	// Daily GitHub release check (notify only; never self-replaces the exe).
-	a.updater = update.New(repoOwner, repoName, version, "", a.log)
+	// ADNESIA_UPDATE_API overrides the GitHub API base (dev/testing only; see tools/fakerelease).
+	a.updater = update.New(repoOwner, repoName, version, os.Getenv("ADNESIA_UPDATE_API"), a.log)
 	go a.updater.Run(24 * time.Hour)
 
 	a.web = web.New(web.Options{
@@ -279,6 +301,7 @@ func (a *app) start() error {
 		Build:         build,
 		Version:       version,
 		Updater:       a.updater,
+		ApplyUpdate:   a.ApplyUpdate,
 		Log:           a.log,
 	})
 	go func() {
@@ -328,6 +351,7 @@ func (a *app) startTransparent() error {
 		Lookup:        redir.Lookup,
 		Signer:        signer,
 		Bypass:        a.bypass,
+		BotBlock:      a.guard,
 		Engine:        a.engine,
 		Cosmetic:      a.cos,
 		InjectGeneric: a.proxy.InjectGeneric(),
@@ -606,12 +630,16 @@ func (a *app) OpenDashboard() {
 	}
 }
 
-func waitForSignal(log *slog.Logger) {
+func waitForSignal(log *slog.Logger, quit <-chan struct{}) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	log.Info("running headless — Ctrl+C to stop")
-	sig := <-sigCh
-	log.Info("shutting down", "signal", sig.String())
+	select {
+	case sig := <-sigCh:
+		log.Info("shutting down", "signal", sig.String())
+	case <-quit:
+		log.Info("shutting down", "reason", "quit requested")
+	}
 }
 
 func handleBypassCommands(f flags, bp *bypass.Manager) (bool, error) {
@@ -694,4 +722,30 @@ func doUninstall(log *slog.Logger, authority *ca.CA, noSysProxy bool) error {
 		}
 	}
 	return nil
+}
+
+// ApplyUpdate installs the latest GitHub release over this exe and restarts
+// Adnesia into it. The new copy waits for this process to exit first, so the
+// proxy, ports and driver are handed over cleanly.
+func (a *app) ApplyUpdate(ctx context.Context) error {
+	if a.updater == nil {
+		return errors.New("updater not running")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return a.updater.Apply(ctx, exe, func() error {
+		args := append([]string{"-after-pid", strconv.Itoa(os.Getpid())}, os.Args[1:]...)
+		cmd := exec.Command(exe, args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008} // DETACHED_PROCESS
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		a.log.Info("relaunching into updated exe", "pid", cmd.Process.Pid)
+		if a.quit != nil {
+			go a.quit()
+		}
+		return nil
+	})
 }

@@ -119,3 +119,47 @@ func TestEmptyInjectionNoop(t *testing.T) {
 		t.Fatal("empty injection should be a no-op")
 	}
 }
+
+// Google's upload endpoints answer JSON under a text/html Content-Type; the
+// Chrome Web Store's uploadv4 is one. Injecting a <style> in front of that
+// JSON broke the response (the dashboard's upload stalled at 0 bytes until
+// Adnesia was turned off), so a body must also look like HTML.
+func TestJSONServedAsHTMLUntouched(t *testing.T) {
+	for _, body := range []string{
+		`{"sessionStatus":{"state":"OPEN"}}`,
+		"\n  [1,2,3]",
+		")]}'\n{\"a\":1}",
+		"plain words",
+		"",
+	} {
+		resp := newResp("text/html; charset=utf-8", "", []byte(body), "")
+		changed, err := IntoHTML(resp, Injection{CSS: "x{display:none}"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := io.ReadAll(resp.Body)
+		if changed || string(out) != body {
+			t.Errorf("non-HTML body %q was rewritten to %q", body, out)
+		}
+	}
+	// A document without a <head> still gets the snippet, at the very start.
+	resp := newResp("text/html", "", []byte("\ufeff\n<div>fragment</div>"), "")
+	if changed, _ := IntoHTML(resp, Injection{CSS: "x{}"}); !changed {
+		t.Error("a bare HTML fragment is still HTML")
+	}
+}
+
+// A document larger than the rewrite cap must reach the client whole: the
+// cap means "leave it alone", not "cut it off".
+func TestOversizedBodyPassesThroughWhole(t *testing.T) {
+	big := "<html><body>" + strings.Repeat("x", maxHTMLBytes) + "</body></html>"
+	resp := newResp("text/html", "", []byte(big), "")
+	changed, err := IntoHTML(resp, Injection{CSS: "x{}"})
+	if err != nil || changed {
+		t.Fatalf("changed=%v err=%v; an oversized page must be left untouched", changed, err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	if len(out) != len(big) || !strings.HasSuffix(string(out), "</body></html>") {
+		t.Fatalf("got %d of %d bytes", len(out), len(big))
+	}
+}

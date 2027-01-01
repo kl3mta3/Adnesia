@@ -30,8 +30,17 @@ var defaultPatterns = []string{
 	"*.mzstatic.com",
 	"*.push.apple.com",
 
+	// --- Bot checks: they fingerprint the connection itself, and there is
+	// nothing to block on them, so let the browser talk to them directly ---
+	"challenges.cloudflare.com",
+
 	// --- Account/sign-in endpoints that commonly pin ---
 	"accounts.google.com",
+	// Google's passkey and password manager run their own checks on the
+	// connection and would not open through the proxy; nothing to block there.
+	"passkeys.google.com",
+	"passwords.google.com",
+	"myaccount.google.com",
 
 	// --- Password managers (desktop clients pin) ---
 	"*.1password.com",
@@ -53,6 +62,11 @@ var defaultPatterns = []string{
 	"*.spotify.com",
 	"*.dropbox.com",
 	"*.dropboxapi.com",
+
+	// --- Remote desktop (streamers pin, and send non-TLS on 443 too) ---
+	"*.splashtop.com",
+	"*.splashtop.eu",
+	"*.splashtop.nr",
 
 	// --- Game launchers (all pin heavily) ---
 	"*.steampowered.com",

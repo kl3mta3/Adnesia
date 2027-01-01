@@ -69,11 +69,32 @@ updates don't touch the rest of the app.
 Pinned/sensitive hosts (`internal/bypass`) are tunneled through **without**
 interception, so apps that pin certificates keep working and Adnesia never
 sees inside that traffic. A curated default list targets native desktop apps
-that pin (game launchers, password managers, messaging apps, OS services);
+that pin (game launchers, password managers, messaging apps, remote-desktop
+streamers such as Splashtop, OS services);
 you add your own via config or the CLI, persisted to `%AppData%\Adnesia\
 bypass.txt`. When Adnesia does intercept, it fully verifies the upstream
 server's real certificate, so a site with a genuinely bad certificate still
 fails rather than being silently re-signed as trusted.
+
+The connection a site actually sees is the one Adnesia opens, not the
+browser's, and it is Go's TLS stack. Bot protection that fingerprints the
+handshake (Akamai Bot Manager, Cloudflare's challenges) can therefore refuse
+it: the User-Agent says Chrome, the handshake does not. Adnesia does not
+impersonate the browser (an earlier build did, with uTLS and a patched HTTP/2
+client; half an impersonation broke Akamai sites outright, and a whole one is
+an arms race). It does what AdBlocker Ultimate and AdGuard do: such a site goes
+on the passthrough list. `internal/botblock` makes that one click from inside
+the page: an Akamai "Access Denied" or a looping Cloudflare challenge is
+replaced by Adnesia's own page, which quotes the site's message, explains that
+no filter rule was involved, and offers "Stop filtering <site> and reload". The
+button posts to a path Adnesia reserves on the same host (`/__adnesia__/exclude`,
+with a per-run token so another page cannot forge it), adds `*.<site>` to the
+passthrough list and sends the browser back over a fresh, tunneled connection;
+connections intercepted before the click are moved onto new ones with a 307.
+When a page itself loads but its own API calls keep being challenged (the
+"Verifying…" spinner), a bar with the same button is injected at the top of the
+page on its next load. `challenges.cloudflare.com` is on the default bypass
+list, so the challenge widget talks to Cloudflare directly.
 
 A **tray icon** (`internal/tray`) gives a quick on/off toggle, an "open
 dashboard" item and quit; the **web dashboard** (`internal/web`, on
@@ -93,7 +114,7 @@ switch controls a real class of rules, persisted across restarts:
 | Annoyances Blocking | cookie notices, nags, social widgets (AdGuard Annoyances) |
 | Ghost Mode | strips the Referer header, sends `DNT: 1`, drops tracking query params (`utm_*`, `fbclid`, `gclid`, …) |
 | Generic Cosmetics | the large site-agnostic cosmetic set (heavier; off by default) |
-| Kernel Mode | experimental WinDivert driver-level system-wide capture (the `transparent` setting); starts/stops at runtime and shows "needs administrator" / "WinDivert not installed" when it can't engage |
+| Kernel Mode | experimental WinDivert driver-level system-wide capture (the `transparent` setting); starts/stops at runtime and shows "needs administrator" / "WinDivert not installed" when it can't engage. Port-443 connections without a TLS hostname (non-TLS protocols, or pinned apps that send no SNI) are relayed untouched, since no browser does that and intercepting them only breaks the app |
 
 \*\* Dashboard and auto-start are verified (HTTP API and registry); the tray
 compiles and is wired but its GUI event loop is only exercised on a real
@@ -154,6 +175,43 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 Logs always go to `%AppData%\Adnesia\adnesia.log` (the no-console build has no
 terminal to print to).
+
+### Versions and releases
+
+The app reports a release version (`version` in `cmd/adnesia/main.go`, `1.0.2`
+by default, overridden with `build.ps1 -Version X.Y.Z`) next to the build stamp.
+Once a day, 30 s after start, and whenever you click **Check for updates** on
+the dashboard, it asks GitHub for the newest release of `kl3mta3/Adnesia`. When
+that release's tag is higher it shows **Update to vX.Y.Z**. Clicking it:
+
+1. downloads the release asset named `adnesia.exe` to `adnesia.exe.new` beside
+   the running exe (direct connection, never through Adnesia's own proxy);
+2. verifies the size and the SHA-256 digest GitHub publishes for the asset, and
+   that the file is a Windows executable;
+3. renames the running exe to `adnesia.exe.old` and the download to
+   `adnesia.exe` (a running exe can't be overwritten on Windows, but it can be
+   renamed);
+4. starts the new exe with `-after-pid <old pid>` so it waits for the old copy
+   to shut down cleanly (proxy restored, ports and driver released), then quits.
+   The new copy deletes `adnesia.exe.old` on startup.
+
+Anything failing before step 3 leaves the current exe untouched and shows the
+reason on the card. GitHub hides private repos from anonymous requests, so the
+repo must be public for any of this to work.
+
+To ship a release, push a tag named after the version (`1.0.2` or `v1.0.2`),
+or run the **Release** workflow by hand with that version as its input. The
+workflow (`.github/workflows/release.yml`, on a Windows runner) vets and tests
+with the vendored dependencies, runs `build.ps1 -Version <tag>`, and publishes
+a GitHub Release under that tag with `adnesia.exe` and its SHA-256 attached.
+The notes come from the matching `## <version>` section of `CHANGELOG.md`, so
+write that entry first. Stamping the version from the tag is what keeps the
+updater honest: an exe that reports a lower version than its tag would offer
+the same update again after installing it.
+
+Testing the updater without GitHub: `go run ./tools/fakerelease -tag v1.0.0
+-exe <path to a newer adnesia.exe>` and run Adnesia with
+`ADNESIA_UPDATE_API=http://127.0.0.1:18090`.
 
 ## Run
 
@@ -242,6 +300,28 @@ go run ./tools/checkurl "%AppData%\Adnesia\lists" https://example.com/some/reque
 ```
 
 Two YouTube-specific lessons baked into the code: blocked requests are answered
+
+An Akamai "Access Denied" page with an `errors.edgesuite.net` reference, or a
+Cloudflare "Verifying…" box that spins forever (sign-in pages are the usual
+place) with 403s on the site's own `fetch` calls and nothing in the blocked
+log, is the connection's TLS fingerprint being rejected, not a filter. Adnesia
+replaces the denial, or a repeated challenge page, with its own page and a
+"Stop filtering <site>" button, and injects a bar with the same button into
+the page on its next load for the spinner case; the log line is `bot
+protection rejected the connection`. To see what a server sees from Adnesia's
+outbound connection, with and without a running instance:
+
+```
+go run ./tools/tlscheck                                   # Go's stack, direct
+go run ./tools/tlscheck -proxy 127.0.0.1:18080 -ca "%AppData%\Adnesia\ca.crt"
+```
+
+It prints the JA3/JA4 fingerprints and negotiated HTTP version reported by
+tls.peet.ws. Headless Chrome
+fails Cloudflare's check even with no proxy, so test a suspect site with a real
+window: `chrome --user-data-dir=<temp> --proxy-server=127.0.0.1:18080
+--ignore-certificate-errors --remote-debugging-port=9333 <url>` and read the
+page title from `http://127.0.0.1:9333/json`.
 with an empty 200 (`{}` for XHR, with CORS headers) rather than an error,
 because YouTube hangs on a failed `pagead/id`; and Adnesia never adds its CSP
 nonce to a directive that allows inline scripts via `'unsafe-inline'`, because
@@ -255,6 +335,9 @@ a nonce would switch that off and block the page's own scripts.
   not yet wired up.
 - **Certificate pinning**: some apps reject any proxied cert; the bypass list
   tunnels those through.
+- **Bot protection** (Akamai, Cloudflare) may reject the intercepted
+  connection's TLS fingerprint; Adnesia's page then offers to stop filtering
+  that site, which also means no ad blocking there.
 - **YouTube is an arms race** — Google breaks blockers regularly; the YouTube
   logic is isolated so it can be updated without touching the core.
 - **Windows Defender / SmartScreen** may warn about an unsigned binary that
@@ -267,6 +350,7 @@ cmd/adnesia        entrypoint: lifecycle + wiring
 internal/config    settings (JSON in %AppData%\Adnesia)
 internal/ca        root CA gen, leaf signing, trust-store install
 internal/proxy     MITM proxy (goproxy) + bypass + request filtering + injection
+internal/botblock  bot-protection denial → Adnesia's page + "stop filtering this site" button (+ tests)
 internal/filter    network filter-list parsing + tokenized match engine (+ tests)
 internal/cosmetic  element-hiding (##/#@#) rules + per-host CSS (+ tests)
 internal/rewrite   body decompress + HTML/JSON transform + CSP nonce (+ tests)
@@ -282,6 +366,7 @@ internal/windivert thin wrapper over the official signed WinDivert.dll
 internal/redirect  WinDivert capture + NAT redirect to the transparent listener
 internal/transparent  transparent MITM listener reusing the filter pipeline
 internal/ca        (+ signer.go) per-host leaf minting for the transparent path
+tools/tlscheck     shows the TLS/HTTP fingerprint a server sees from Adnesia
 ```
 
 All three of `windivert`, `redirect`, `transparent` are experimental (Phase 7)

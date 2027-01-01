@@ -20,7 +20,7 @@ func clientHello(name string) []byte {
 	ext = append(ext, sn...)
 
 	var body []byte
-	body = append(body, 3, 3)               // version
+	body = append(body, 3, 3)                // version
 	body = append(body, make([]byte, 32)...) // random
 	body = append(body, 0)                   // session id len
 	body = append(body, 0, 2, 0x13, 0x01)    // one cipher suite

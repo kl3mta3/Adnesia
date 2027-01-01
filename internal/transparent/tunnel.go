@@ -34,20 +34,22 @@ func (s *Server) tunnel(client net.Conn, dialAddr string) {
 func (s *Server) splice(client net.Conn, br *bufio.Reader, req *http.Request, scheme, dialAddr, serverName string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	raw, err := dialer.DialContext(ctx, "tcp", dialAddr)
+	var up net.Conn
+	var err error
+	up, err = dialer.DialContext(ctx, "tcp", dialAddr)
+	if err == nil && scheme == "https" {
+		// The relay is raw bytes after this, so the server is verified here
+		// exactly as for any other upstream connection.
+		tc := tls.Client(up, &tls.Config{ServerName: serverName})
+		if err = tc.HandshakeContext(ctx); err != nil {
+			_ = up.Close()
+		} else {
+			up = tc
+		}
+	}
 	if err != nil {
 		writeSimple(client, req, http.StatusBadGateway)
 		return
-	}
-	var up net.Conn = raw
-	if scheme == "https" {
-		tc := tls.Client(raw, &tls.Config{ServerName: serverName}) // verifies upstream
-		if err := tc.HandshakeContext(ctx); err != nil {
-			_ = raw.Close()
-			writeSimple(client, req, http.StatusBadGateway)
-			return
-		}
-		up = tc
 	}
 	defer up.Close()
 

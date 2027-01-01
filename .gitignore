@@ -1,8 +1,7 @@
 # Build output
 /adnesia.exe
 *.exe
-dist/
-tools/
+
 # Note: vendor/ IS committed — dependencies are vendored and pinned on purpose.
 
 # WinDivert runtime binaries — fetched + verified via fetch-windivert.ps1,
