@@ -2,15 +2,11 @@ name: Release
 
 on:
   push:
-    tags:
-      - "[0-9]*.[0-9]*.[0-9]*"
-      - "v[0-9]*.[0-9]*.[0-9]*"
+    branches:
+      - main
+    paths:
+      - VERSION
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to build and release; a tag with this name is created at this commit (for example 1.0.2)"
-        required: true
-        type: string
 
 permissions:
   contents: write
@@ -22,41 +18,48 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - name: Check out the tagged source
+      - name: Check out the source
         uses: actions/checkout@v4
 
+      - name: Read VERSION and see whether it is already released
+        id: ver
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "VERSION holds '$version', expected X.Y.Z" }
+          $existing = git ls-remote --tags origin "refs/tags/$version"
+          $released = [bool]$existing
+          "version=$version" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
+          "released=$($released.ToString().ToLower())" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
+          if ($released) { Write-Host "Tag $version already exists; bump VERSION to publish a new release. Nothing to do." }
+          else { Write-Host "Releasing $version from commit ${{ github.sha }}" }
+
       - name: Install the Go version from go.mod
+        if: steps.ver.outputs.released == 'false'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: false
 
-      - name: Work out the version and tag
-        id: ver
-        run: |
-          $tag = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.version }}'.Trim() } else { '${{ github.ref_name }}' }
-          $version = $tag.TrimStart('v')
-          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "'$tag' is not a release version (expected X.Y.Z)" }
-          "tag=$tag" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
-          "version=$version" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
-          Write-Host "Releasing $version as tag $tag"
-
       - name: Vet and test with the vendored dependencies
+        if: steps.ver.outputs.released == 'false'
         run: |
           $env:GOFLAGS = '-mod=vendor'
           go vet ./...
           go test ./...
 
-      - name: Build adnesia.exe stamped with the version
-        run: powershell -ExecutionPolicy Bypass -File build.ps1 -Version ${{ steps.ver.outputs.version }}
+      - name: Build adnesia.exe stamped with VERSION
+        if: steps.ver.outputs.released == 'false'
+        run: powershell -ExecutionPolicy Bypass -File build.ps1
 
       - name: Write the SHA-256 of the asset
+        if: steps.ver.outputs.released == 'false'
         run: |
           $hash = (Get-FileHash adnesia.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  adnesia.exe" | Out-File -Encoding ascii adnesia.exe.sha256
           Write-Host "adnesia.exe sha256 $hash"
 
       - name: Take the release notes for this version from CHANGELOG.md
+        if: steps.ver.outputs.released == 'false'
         run: |
           $notes = @()
           if (Test-Path CHANGELOG.md) {
@@ -72,14 +75,16 @@ jobs:
           }
           if (-not $notes) { $notes = @("Adnesia ${{ steps.ver.outputs.version }}.") }
           $notes += ""
-          $notes += "Build: " + (Get-Date -Format "yyyy-MM-dd_HH.mm") + " UTC, commit ${{ github.sha }}."
+          $notes += "Built " + (Get-Date -Format "yyyy-MM-dd HH:mm") + " UTC from commit ${{ github.sha }}."
           $notes | Out-File -Encoding utf8 release-notes.md
           Get-Content release-notes.md
 
       - name: Publish the GitHub Release with adnesia.exe attached
+        if: steps.ver.outputs.released == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
           name: Adnesia ${{ steps.ver.outputs.version }}
           body_path: release-notes.md
           generate_release_notes: true

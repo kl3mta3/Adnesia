@@ -13,8 +13,9 @@ heading matches the tag into the GitHub Release notes.
   turned off.
 - Responses larger than the 8 MiB rewrite cap pass through whole instead of
   being cut off at the cap.
-- The exe's default version is 1.0.2; `build.ps1 -Version` and the release
-  workflow stamp the tag's version.
+- The version lives in the `VERSION` file: `build.ps1` stamps it into the exe
+  and the release workflow tags and publishes whatever it says when it changes
+  on `main`. A bare `go build` reports `0.0.0-dev`.
 
 ## 1.0.1
 

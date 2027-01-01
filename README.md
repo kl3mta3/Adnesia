@@ -178,8 +178,8 @@ terminal to print to).
 
 ### Versions and releases
 
-The app reports a release version (`version` in `cmd/adnesia/main.go`, `1.0.2`
-by default, overridden with `build.ps1 -Version X.Y.Z`) next to the build stamp.
+The app reports a release version (the `VERSION` file at the repo root, which
+`build.ps1` stamps in; a bare `go build` reports `0.0.0-dev`) next to the build stamp.
 Once a day, 30 s after start, and whenever you click **Check for updates** on
 the dashboard, it asks GitHub for the newest release of `kl3mta3/Adnesia`. When
 that release's tag is higher it shows **Update to vX.Y.Z**. Clicking it:
@@ -199,15 +199,17 @@ Anything failing before step 3 leaves the current exe untouched and shows the
 reason on the card. GitHub hides private repos from anonymous requests, so the
 repo must be public for any of this to work.
 
-To ship a release, push a tag named after the version (`1.0.2` or `v1.0.2`),
-or run the **Release** workflow by hand with that version as its input. The
-workflow (`.github/workflows/release.yml`, on a Windows runner) vets and tests
-with the vendored dependencies, runs `build.ps1 -Version <tag>`, and publishes
-a GitHub Release under that tag with `adnesia.exe` and its SHA-256 attached.
-The notes come from the matching `## <version>` section of `CHANGELOG.md`, so
-write that entry first. Stamping the version from the tag is what keeps the
-updater honest: an exe that reports a lower version than its tag would offer
-the same update again after installing it.
+To ship a release: write the `## <version>` entry in `CHANGELOG.md`, put that
+version in `VERSION`, commit and push to `main`. The **Release** workflow
+(`.github/workflows/release.yml`, on a Windows runner) runs whenever `VERSION`
+changes on `main` (or by hand from the Actions tab): it vets and tests with the
+vendored dependencies, runs `build.ps1`, tags the commit with the version, and
+publishes a GitHub Release under that tag with `adnesia.exe`, its SHA-256 and
+the changelog section attached. If the tag already exists the run ends without
+doing anything, so a push that does not change `VERSION` never re-releases.
+The exe and the tag always carry the same version, which keeps the updater
+honest: an exe reporting a lower version than its tag would offer the same
+update again after installing it.
 
 Testing the updater without GitHub: `go run ./tools/fakerelease -tag v1.0.0
 -exe <path to a newer adnesia.exe>` and run Adnesia with

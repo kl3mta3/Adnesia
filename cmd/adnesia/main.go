@@ -47,8 +47,10 @@ import (
 var build = "dev"
 
 // version is the release Adnesia reports to the dashboard and compares with
-// the newest GitHub release (see internal/update). Bump it with each release.
-var version = "1.0.2"
+// the newest GitHub release (see internal/update). build.ps1 stamps it from
+// the VERSION file at the repo root; a bare "go build" reports 0.0.0-dev,
+// which every release outranks.
+var version = "0.0.0-dev"
 
 // Where releases are published; the update checker reads releases/latest.
 const (
