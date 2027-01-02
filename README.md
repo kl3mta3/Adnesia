@@ -203,9 +203,14 @@ To ship a release: write the `## <version>` entry in `CHANGELOG.md`, put that
 version in `VERSION`, commit and push to `main`. The **Release** workflow
 (`.github/workflows/release.yml`, on a Windows runner) runs whenever `VERSION`
 changes on `main` (or by hand from the Actions tab): it vets and tests with the
-vendored dependencies, runs `build.ps1`, tags the commit with the version, and
-publishes a GitHub Release under that tag with `adnesia.exe`, its SHA-256 and
-the changelog section attached. If the tag already exists the run ends without
+vendored dependencies, runs `build.ps1`, then `build-android.ps1 -Release` (JDK
+17 and the runner's own SDK and NDK), tags the commit with the version, and
+publishes a GitHub Release under that tag with `adnesia.exe`, `adnesia.apk`,
+their SHA-256 files and the changelog section attached. The APK is signed with
+the keystore in the repository secrets `ADNESIA_KEYSTORE_BASE64` (the `.jks`
+file base64-encoded), `ADNESIA_KEYSTORE_PASSWORD`, `ADNESIA_KEY_ALIAS` and
+`ADNESIA_KEY_PASSWORD`; without them it gets a throwaway debug signature, and
+the release notes say so. If the tag already exists the run ends without
 doing anything, so a push that does not change `VERSION` never re-releases.
 The exe and the tag always carry the same version, which keeps the updater
 honest: an exe reporting a lower version than its tag would offer the same
@@ -362,9 +367,17 @@ The core is `cmd/adnesia-android`, a plain Go program built with CGO off (no
 NDK, no gomobile, no new dependencies) and shipped as `lib/<abi>/libadnesia.so`
 so the app may execute it. The app talks to it over a Unix socket (the tunnel
 file descriptor travels as `SCM_RIGHTS`) and shows the same dashboard in a
-WebView. `build-android.ps1` builds the core for arm64, arm and x86_64 and
-runs Gradle (`-Release` for a signed release APK, keystore from
-`ADNESIA_KEYSTORE_*`); Android Studio can open `android/` directly. Google
+WebView. `build-android.ps1` builds the core for arm64 (no cgo), and for 32-bit arm
+and x86_64 through the NDK's clang when one is installed, then runs Gradle
+(`-Release` for a release APK with all three ABIs, signed with the keystore
+named by `ADNESIA_KEYSTORE_*` or, when unset, the debug key);
+Android Studio can open `android/` directly. Two build details that matter:
+the NDK-linked cores are linked with 16 KB page alignment, which Android 15+
+devices (and the emulator) require, and Gradle 8.14 needs a JDK 17 to 24, so
+the script picks one from `~\.jdks` rather than Android Studio's own Java 25.
+Verified end to end in an Android 17 x86_64 emulator: device-wide DNS
+blocking, the certificate install walkthrough, Chrome's HTTPS filtered after
+it, other apps tunneled, and the player playing a video without ads. Google
 Play does not allow ad blockers that filter other apps, so the APK ships from
 GitHub Releases like the Windows exe.
 

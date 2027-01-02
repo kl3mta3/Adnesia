@@ -16,7 +16,9 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/elazarl/goproxy"
 
@@ -101,6 +103,7 @@ func New(opts Options) (*Proxy, error) {
 
 	gp := goproxy.NewProxyHttpServer()
 	gp.Logger = slogAdapter{log}
+	gp.CertStore = newCertCache()
 
 	// Verify the real server's certificate when we intercept. This is a
 	// security requirement: if an upstream site has a genuinely invalid
@@ -486,4 +489,36 @@ type slogAdapter struct{ log *slog.Logger }
 
 func (s slogAdapter) Printf(format string, v ...interface{}) {
 	s.log.Debug("goproxy", "msg", fmt.Sprintf(format, v...))
+}
+
+// certCache keeps one minted leaf certificate per host. Without it goproxy
+// signs a fresh certificate (new serial) for every TLS handshake, which costs
+// CPU and, worse, makes a client that was told to accept "this certificate"
+// see a different one on its next connection. Android's WebView retries such
+// a connection until it gives up (ERR_TOO_MANY_RETRIES), so the app's own
+// player could never get past the first page. Windows trusts the CA outright
+// and only gains the saved signing work.
+type certCache struct {
+	mu    sync.Mutex
+	certs map[string]*tls.Certificate
+}
+
+func newCertCache() *certCache { return &certCache{certs: make(map[string]*tls.Certificate)} }
+
+// Fetch implements goproxy.CertStorage.
+func (c *certCache) Fetch(hostname string, gen func() (*tls.Certificate, error)) (*tls.Certificate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cert := c.certs[hostname]; cert != nil && (cert.Leaf == nil || time.Until(cert.Leaf.NotAfter) > time.Hour) {
+		return cert, nil
+	}
+	cert, err := gen()
+	if err != nil {
+		return nil, err
+	}
+	if len(c.certs) >= 4096 { // bounded; a browsing session rarely touches that many hosts
+		c.certs = make(map[string]*tls.Certificate)
+	}
+	c.certs[hostname] = cert
+	return cert, nil
 }

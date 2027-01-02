@@ -66,6 +66,7 @@ object Core {
             "-dashboard", "127.0.0.1:$DASHBOARD_PORT",
             "-control", sock.path,
         ).redirectErrorStream(true)
+        if (BuildConfig.DEBUG) pb.command().add("-v")
         pb.environment()["HOME"] = data.path
         pb.environment()["TMPDIR"] = app.cacheDir.path
         val p = pb.start()

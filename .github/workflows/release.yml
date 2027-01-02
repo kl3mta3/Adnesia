@@ -51,12 +51,50 @@ jobs:
         if: steps.ver.outputs.released == 'false'
         run: powershell -ExecutionPolicy Bypass -File build.ps1
 
-      - name: Write the SHA-256 of the asset
+      - name: Install a JDK for Gradle
+        if: steps.ver.outputs.released == 'false'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Prepare the Android signing key from the repository secrets
+        if: steps.ver.outputs.released == 'false'
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ADNESIA_KEYSTORE_BASE64 }}
+        run: |
+          if ($env:KEYSTORE_BASE64) {
+            $path = Join-Path $env:RUNNER_TEMP "adnesia-release.jks"
+            [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:KEYSTORE_BASE64))
+            "ADNESIA_KEYSTORE_FILE=$path" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+            "signed=true" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
+            Write-Host "Release APK will be signed with the ADNESIA_KEYSTORE_* secrets."
+          } else {
+            "signed=false" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
+            Write-Host "No ADNESIA_KEYSTORE_BASE64 secret: the APK will carry a throwaway debug signature."
+          }
+
+      - name: Build the Android core for every ABI and the release APK
+        if: steps.ver.outputs.released == 'false'
+        env:
+          ADNESIA_KEYSTORE_PASSWORD: ${{ secrets.ADNESIA_KEYSTORE_PASSWORD }}
+          ADNESIA_KEY_ALIAS: ${{ secrets.ADNESIA_KEY_ALIAS }}
+          ADNESIA_KEY_PASSWORD: ${{ secrets.ADNESIA_KEY_PASSWORD }}
+        run: |
+          powershell -ExecutionPolicy Bypass -File build-android.ps1 -Release
+          if ($LASTEXITCODE -ne 0) { throw "build-android.ps1 failed" }
+          Copy-Item android\app\build\outputs\apk\release\app-release.apk adnesia.apk
+
+      - name: Write the SHA-256 of each asset
         if: steps.ver.outputs.released == 'false'
         run: |
-          $hash = (Get-FileHash adnesia.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  adnesia.exe" | Out-File -Encoding ascii adnesia.exe.sha256
-          Write-Host "adnesia.exe sha256 $hash"
+          foreach ($asset in 'adnesia.exe', 'adnesia.apk') {
+            $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+            "$hash  $asset" | Out-File -Encoding ascii "$asset.sha256"
+            Write-Host "$asset sha256 $hash ($([math]::Round((Get-Item $asset).Length / 1MB, 1)) MB)"
+          }
 
       - name: Take the release notes for this version from CHANGELOG.md
         if: steps.ver.outputs.released == 'false'
@@ -75,11 +113,16 @@ jobs:
           }
           if (-not $notes) { $notes = @("Adnesia ${{ steps.ver.outputs.version }}.") }
           $notes += ""
+          $notes += "Assets: adnesia.exe (Windows) and adnesia.apk (Android 10+, arm64, arm and x86_64), each with a .sha256 file."
+          if ('${{ steps.keystore.outputs.signed }}' -ne 'true') {
+            $notes += "The APK is signed with a throwaway debug key, so installing it over a build with a different key needs an uninstall first."
+          }
+          $notes += ""
           $notes += "Built " + (Get-Date -Format "yyyy-MM-dd HH:mm") + " UTC from commit ${{ github.sha }}."
           $notes | Out-File -Encoding utf8 release-notes.md
           Get-Content release-notes.md
 
-      - name: Publish the GitHub Release with adnesia.exe attached
+      - name: Publish the GitHub Release with the assets attached
         if: steps.ver.outputs.released == 'false'
         uses: softprops/action-gh-release@v2
         with:
@@ -92,3 +135,5 @@ jobs:
           files: |
             adnesia.exe
             adnesia.exe.sha256
+            adnesia.apk
+            adnesia.apk.sha256

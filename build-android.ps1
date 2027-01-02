@@ -1,7 +1,8 @@
 # Builds the Android app: the Go core for each ABI, then the APK with Gradle.
 #
 # Run from the repo root:  powershell -ExecutionPolicy Bypass -File build-android.ps1
-# Release APK (needs ADNESIA_KEYSTORE_FILE/PASSWORD, ADNESIA_KEY_ALIAS/PASSWORD):
+# Release APK, all three ABIs (signed with ADNESIA_KEYSTORE_FILE/PASSWORD and
+# ADNESIA_KEY_ALIAS/PASSWORD when set, else with the debug key):
 #                          powershell -ExecutionPolicy Bypass -File build-android.ps1 -Release
 #
 # The core is a plain Go executable placed where Android installs native
@@ -22,12 +23,20 @@ if (-not $Version) { $Version = (Get-Content VERSION -Raw).Trim() }
 $stamp = Get-Date -Format "yyyy-MM-dd_HH.mm"
 
 $ndk = $env:ANDROID_NDK_HOME
+if (-not $ndk) { $ndk = $env:ANDROID_NDK_LATEST_HOME }
 if (-not $ndk) {
-    $ndkRoot = Join-Path $env:LOCALAPPDATA "Android\Sdk\ndk"
-    if (Test-Path $ndkRoot) {
-        $ndk = (Get-ChildItem $ndkRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+    # Newest NDK under the SDK: ANDROID_HOME / ANDROID_SDK_ROOT (CI runners) or
+    # Android Studio's default location.
+    foreach ($sdk in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA "Android\Sdk"))) {
+        if (-not $sdk) { continue }
+        $ndkRoot = Join-Path $sdk "ndk"
+        if (Test-Path $ndkRoot) {
+            $ndk = (Get-ChildItem $ndkRoot -Directory | Sort-Object { [version]($_.Name -replace "[^0-9.]", "") } -Descending | Select-Object -First 1).FullName
+            break
+        }
     }
 }
+if ($ndk) { Write-Host "NDK = $ndk" }
 $ndkBin = if ($ndk) { Join-Path $ndk "toolchains\llvm\prebuilt\windows-x86_64\bin" } else { "" }
 
 $targets = @(
@@ -40,6 +49,7 @@ foreach ($t in $targets) {
     if ($t.CC) {
         $cc = if ($ndkBin) { Join-Path $ndkBin $t.CC } else { "" }
         if (-not $cc -or -not (Test-Path $cc)) {
+            if ($Release) { throw "Release build needs the Android NDK for $($t.ABI) (set ANDROID_NDK_HOME)" }
             Write-Host "Skipping $($t.ABI): no Android NDK found (set ANDROID_NDK_HOME)"
             continue
         }
@@ -53,7 +63,13 @@ foreach ($t in $targets) {
     $env:GOARCH = $t.GOARCH
     $env:GOARM = $t.GOARM
     $env:GOFLAGS = "-mod=vendor"
-    go build -trimpath -ldflags "-s -w -X main.build=$stamp -X main.version=$Version" -o $out .\cmd\adnesia-android
+    # The NDK linker defaults to 4 KB page alignment, which 16 KB-page devices
+    # (Android 15+, incl. the emulator) refuse to load; and Bionic wants a
+    # usable hash table, which only the SysV one is here. Go's own linker
+    # (the arm64 build) already does both.
+    $ld = "-s -w -X main.build=$stamp -X main.version=$Version"
+    if ($t.CC) { $ld += " -extldflags=-Wl,--hash-style=both,-z,max-page-size=16384,-z,common-page-size=16384" }
+    go build -trimpath -ldflags $ld -o $out .\cmd\adnesia-android
     $code = $LASTEXITCODE
     Remove-Item Env:GOOS, Env:GOARCH, Env:GOARM, Env:CGO_ENABLED, Env:CC, Env:GOFLAGS -ErrorAction SilentlyContinue
     if ($code -ne 0) { throw "go build for $($t.ABI) failed" }
@@ -76,7 +92,8 @@ if (-not $env:JAVA_HOME) {
     Write-Host "JAVA_HOME = $env:JAVA_HOME"
 }
 $task = if ($Release) { "assembleRelease" } else { "assembleDebug" }
-& ".\android\gradlew.bat" -p android $task --console=plain
+# --no-daemon: a lingering daemon would keep this script's output pipe open.
+& ".\android\gradlew.bat" -p android $task --console=plain --no-daemon
 if ($LASTEXITCODE -ne 0) { throw "gradle $task failed" }
 $apk = if ($Release) { "android\app\build\outputs\apk\release\app-release.apk" } else { "android\app\build\outputs\apk\debug\app-debug.apk" }
 Write-Host "Built $apk (version $Version, core build $stamp)."

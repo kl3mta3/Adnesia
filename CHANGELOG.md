@@ -18,8 +18,14 @@ heading matches the tag into the GitHub Release notes.
   an ad-free YouTube app without patching it.
 - Proxy: an optional per-CONNECT intercept policy and extra listen addresses
   (used by the Android build; Windows behaviour is unchanged).
+- Proxy: one minted certificate per host is cached instead of signing a new
+  one for every handshake. Android's WebView otherwise never gets past a
+  certificate it was told to accept; Windows only saves the signing work.
 - Dashboard: hides toggles the platform does not offer and words the
   certificate status for Android.
+- Release workflow: builds the Android APK (all three ABIs) next to the exe
+  and attaches it to the release, signed with the keystore from the
+  `ADNESIA_KEYSTORE_*` repository secrets.
 
 ## 1.0.2
 
